@@ -30,13 +30,23 @@ def get_hyperlinks(ws, header_name):
     return links
 
 
-def read_excel(file_path, max_rows=None):
+def list_convertible_sheets(file_path):
+    workbook = load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        return [
+            sheet.title for sheet in workbook.worksheets
+            if any(str(value).strip() == "購入内容"
+                   for value in next(sheet.values, ()))
+        ]
+    finally:
+        workbook.close()
+
+
+def read_excel(file_path, max_rows=None, sheet_names=None):
     """
     Excelを読み込み、
     シートごとのデータを返す
     """
-
-    excel = pd.ExcelFile(file_path)
 
     wb = load_workbook(
         file_path,
@@ -45,7 +55,7 @@ def read_excel(file_path, max_rows=None):
 
     sheets = []
 
-    for sheet_name in excel.sheet_names:
+    for sheet_name in wb.sheetnames if sheet_names is None else sheet_names:
 
         df = pd.read_excel(
             file_path,

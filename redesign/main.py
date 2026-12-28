@@ -6,6 +6,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from converter import excel_to_csv
+from excel_reader import list_convertible_sheets
 
 
 BG = "#edf2f8"
@@ -26,6 +27,7 @@ class ConverterWindow:
         self.cancel = threading.Event()
         self.busy = False
         self.source = None
+        self.sheet_names = []
         self.output = None
         self.completed_output = None
         self.mode = tk.StringVar(value="3")
@@ -79,6 +81,11 @@ class ConverterWindow:
         self.source_button = ttk.Button(source, text="Excelを選択…", command=self.choose_source)
         self.source_button.grid(row=0, column=1, rowspan=2, padx=(10, 0))
         source.bind("<Configure>", lambda event: self.source_label.configure(wraplength=max(200, event.width - 170)))
+        sheet_row = ttk.Frame(source, style="Card.TFrame")
+        sheet_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Label(sheet_row, text="変換するシート", style="Card.TLabel").pack(side="left")
+        self.sheet_choice = ttk.Combobox(sheet_row, width=28)
+        self.sheet_choice.pack(side="left", padx=(10, 0))
 
         options = self.card("2  読み込み範囲")
         modes = ttk.Frame(options, style="Card.TFrame")
@@ -143,24 +150,41 @@ class ConverterWindow:
                        self.name_entry, self.zip_button, *self.mode_buttons]:
             widget.configure(state=enabled)
         self.limit_entry.configure(state=enabled if self.mode.get() == "2" else "disabled")
+        self.sheet_choice.configure(state="readonly" if not self.busy and self.sheet_names else "disabled")
         self.range_hint.configure(text={
             "3": "「地区」が最初に空欄になった行の手前まで読み込みます。",
             "2": "C109の全商品を取り込む場合は53行以上を指定します。",
         }[self.mode.get()])
         self.convert_button.configure(
             text="Caico用 ZIPに変換" if self.as_zip.get() else "CSVに変換",
-            state=enabled if self.source else "disabled",
+            state=enabled if self.sheet_names else "disabled",
         )
         self.cancel_button.configure(state="normal" if self.busy else "disabled")
         self.open_button.configure(state="normal" if self.completed_output and not self.busy else "disabled")
 
     def choose_source(self):
         path = filedialog.askopenfilename(parent=self.root, filetypes=[("Excel", "*.xlsx")])
-        if path:
-            self.source = Path(path)
-            self.source_label.configure(text=self.source.name)
-            self.status.set("変換できます。")
-            self.update_controls()
+        if not path:
+            return
+        try:
+            sheet_names = list_convertible_sheets(path)
+        except Exception as exc:
+            messagebox.showerror("Excelの読み込み", str(exc), parent=self.root)
+            return
+        self.source = Path(path)
+        self.sheet_names = sheet_names
+        self.source_label.configure(text=self.source.name)
+        all_label = "すべての対象シート"
+        while all_label in sheet_names:
+            all_label += "（一括）"
+        self.sheet_choice.configure(values=[all_label, *sheet_names] if sheet_names else [])
+        if sheet_names:
+            self.sheet_choice.current(0)
+            self.status.set("変換するシートを選べます。")
+        else:
+            self.sheet_choice.set("")
+            self.status.set("「購入内容」列があるシートが見つかりません。")
+        self.update_controls()
 
     def choose_output(self):
         path = filedialog.askdirectory(parent=self.root)
@@ -190,8 +214,12 @@ class ConverterWindow:
         self.log.configure(state="disabled")
 
     def start(self):
-        if not self.source or self.busy:
+        if not self.sheet_names or self.busy:
             return
+        selected = self.sheet_choice.current()
+        if selected < 0:
+            return
+        sheet_names = self.sheet_names if selected == 0 else [self.sheet_names[selected - 1]]
         mode = self.mode.get()
         try:
             limit = int(self.limit.get()) if mode == "2" else None
@@ -213,10 +241,10 @@ class ConverterWindow:
         self.status.set("Excelを読み込んでいます…")
         self.update_controls()
         threading.Thread(target=self.run_conversion,
-                         args=(self.source, mode, limit, output, name, self.as_zip.get()),
+                         args=(self.source, mode, limit, output, name, self.as_zip.get(), sheet_names),
                          daemon=True).start()
 
-    def run_conversion(self, source, mode, limit, output, name, as_zip):
+    def run_conversion(self, source, mode, limit, output, name, as_zip, sheet_names):
         def overwrite(csv_path, zip_path):
             response = queue.Queue(maxsize=1)
             self.events.put(("overwrite", (zip_path if as_zip else csv_path, response)))
@@ -225,6 +253,7 @@ class ConverterWindow:
         try:
             result = excel_to_csv(
                 source, mode=mode, max_rows=limit, output_dir=output, output_name=name,
+                sheet_names=sheet_names,
                 create_zip=as_zip, cancel_event=self.cancel, overwrite_callback=overwrite,
                 log_callback=lambda line: self.events.put(("log", line)),
                 progress_callback=lambda done, total: self.events.put(("progress", (done, total))),
