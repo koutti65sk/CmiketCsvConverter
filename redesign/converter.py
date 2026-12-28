@@ -21,7 +21,8 @@ def excel_to_csv(
     progress_callback=None,
     create_zip=True,
     overwrite_callback=None,
-    cancel_event=None
+    cancel_event=None,
+    sheet_names=None
 ):
 
     def log(message):
@@ -59,7 +60,8 @@ def excel_to_csv(
     # Excelを読み込む
     sheets = read_excel(
         file_path,
-        max_rows
+        max_rows,
+        sheet_names=sheet_names
     )
 
     total_sheets = len(sheets)
